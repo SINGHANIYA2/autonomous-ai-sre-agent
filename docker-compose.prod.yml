@@ -1,0 +1,99 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    container_name: sre-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      BACKEND_PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sre_admin}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sre_platform}?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      ACTIVE_KEY_VERSION: ${ACTIVE_KEY_VERSION:-v1}
+      ENCRYPTION_KEYS_JSON: ${ENCRYPTION_KEYS_JSON}
+      SSRF_ALLOWED_LOCAL_HOSTS: ${SSRF_ALLOWED_LOCAL_HOSTS:-prometheus,loki,tempo,sample-login,sample-product,sample-payment,sample-order}
+      AI_ENGINE_URL: http://ai-engine:8000
+      AI_ENGINE_INTERNAL_TOKEN: ${AI_ENGINE_INTERNAL_TOKEN}
+      REMEDIATION_EXECUTOR_URL: http://remediation-executor:8080
+      REMEDIATION_EXECUTOR_TOKEN: ${REMEDIATION_EXECUTOR_TOKEN}
+      EXECUTOR_SIGNING_SECRET: ${EXECUTOR_SIGNING_SECRET}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    ports:
+      - "${BACKEND_PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - sre-platform-net
+
+  ai-engine:
+    build:
+      context: ./ai-engine
+    container_name: sre-ai-engine
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: production
+      AI_ENGINE_PORT: 8000
+      AI_ENGINE_INTERNAL_TOKEN: ${AI_ENGINE_INTERNAL_TOKEN}
+      SSRF_ALLOWED_LOCAL_HOSTS: ${SSRF_ALLOWED_LOCAL_HOSTS:-prometheus,loki,tempo,sample-login,sample-product,sample-payment,sample-order}
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_sentence_transformers}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+    ports:
+      - "${AI_ENGINE_PORT:-8000}:8000"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    networks:
+      - sre-platform-net
+
+  remediation-executor:
+    build:
+      context: ./remediation-executor
+    container_name: sre-remediation-executor
+    restart: unless-stopped
+    environment:
+      REMEDIATION_EXECUTOR_PORT: 8080
+      REMEDIATION_EXECUTOR_TOKEN: ${REMEDIATION_EXECUTOR_TOKEN}
+      EXECUTOR_SIGNING_SECRET: ${EXECUTOR_SIGNING_SECRET}
+    ports:
+      - "${REMEDIATION_EXECUTOR_PORT:-8080}:8080"
+    networks:
+      - sre-platform-net
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:4000/api/v1}
+    container_name: sre-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      - backend
+    networks:
+      - sre-platform-net
