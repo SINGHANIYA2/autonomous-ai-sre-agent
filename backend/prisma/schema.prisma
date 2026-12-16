@@ -1,0 +1,225 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  SRE_ENGINEER
+  APPROVER
+  VIEWER
+}
+
+enum IntegrationType {
+  PROMETHEUS
+  LOKI
+  TEMPO
+  JAEGER
+  HEALTH_CHECK
+  DEPLOYMENT_WEBHOOK
+  ALERT_WEBHOOK
+}
+
+enum IntegrationStatus {
+  PENDING
+  CONNECTED
+  FAILED
+}
+
+enum IncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IncidentStatus {
+  OPEN
+  INVESTIGATING
+  PENDING_APPROVAL
+  EXECUTING
+  VERIFYING
+  RESOLVED
+  ESCALATED
+}
+
+enum RemediationStatus {
+  PENDING_POLICY
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  EXECUTING
+  SUCCEEDED
+  FAILED
+  ROLLED_BACK
+}
+
+model Tenant {
+  id           String        @id @default(uuid())
+  name         String
+  slug         String        @unique
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  users        User[]
+  applications Application[]
+  incidents    Incident[]
+  auditLogs    AuditLog[]
+}
+
+model User {
+  id                  String               @id @default(uuid())
+  tenantId            String
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  email               String
+  passwordHash        String
+  fullName            String
+  role                Role                 @default(VIEWER)
+  isActive            Boolean              @default(true)
+  isEmailVerified     Boolean              @default(false)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  refreshTokens       RefreshToken[]
+  emailOtps           EmailOtp[]
+  approvedRemediations RemediationRequest[] @relation("ApprovedBy")
+  rejectedRemediations RemediationRequest[] @relation("RejectedBy")
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model EmailOtp {
+  id         String    @id @default(uuid())
+  tenantId   String
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email      String
+  purpose    String
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([tenantId, email, purpose])
+}
+
+model Application {
+  id           String        @id @default(uuid())
+  tenantId     String
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name         String
+  description  String?
+  environment  String        @default("production")
+  ownerTeam    String
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  integrations Integration[]
+  incidents    Incident[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+model Integration {
+  id                   String            @id @default(uuid())
+  tenantId             String
+  applicationId        String
+  application          Application       @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  name                 String
+  type                 IntegrationType
+  endpointUrl          String
+  encryptedCredentials String?
+  keyVersion           String?
+  isReadOnly           Boolean           @default(true)
+  status               IntegrationStatus @default(PENDING)
+  lastCheckedAt        DateTime?
+  lastError            String?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  @@index([tenantId, applicationId])
+}
+
+model Incident {
+  id                  String               @id @default(uuid())
+  tenantId            String
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  applicationId       String
+  application         Application          @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  title               String
+  description         String
+  severity            IncidentSeverity
+  status              IncidentStatus       @default(OPEN)
+  affectedServices    String[]
+  idempotencyKey      String               @unique
+  evidenceRefs        Json?
+  investigationResult Json?
+  verificationResult  Json?
+  detectedAt          DateTime             @default(now())
+  resolvedAt          DateTime?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  remediations        RemediationRequest[]
+
+  @@index([tenantId, applicationId, status])
+}
+
+model RemediationRequest {
+  id             String            @id @default(uuid())
+  tenantId       String
+  incidentId     String
+  incident       Incident          @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  actionName     String
+  targetService  String
+  parameters     Json
+  riskLevel      String
+  prerequisites  String[]
+  rollbackNotes  String
+  status         RemediationStatus @default(PENDING_POLICY)
+  idempotencyKey String            @unique
+  approvedById   String?
+  approvedBy     User?             @relation("ApprovedBy", fields: [approvedById], references: [id])
+  rejectedById   String?
+  rejectedBy     User?             @relation("RejectedBy", fields: [rejectedById], references: [id])
+  decisionReason String?
+  executionResult Json?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  @@index([tenantId, incidentId, status])
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sequence     Int
+  actorId      String?
+  actorRole    String
+  action       String
+  resourceType String
+  resourceId   String?
+  payloadJson  Json
+  prevHash     String
+  entryHash    String
+  createdAt    DateTime @default(now())
+
+  @@unique([tenantId, sequence])
+  @@index([tenantId, createdAt])
+}
