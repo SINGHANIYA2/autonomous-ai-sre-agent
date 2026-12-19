@@ -101,6 +101,7 @@ model RefreshToken {
   createdAt DateTime @default(now())
 
   @@index([userId])
+  @@index([expiresAt])
 }
 
 model EmailOtp {
@@ -117,6 +118,7 @@ model EmailOtp {
   createdAt  DateTime  @default(now())
 
   @@index([tenantId, email, purpose])
+  @@index([expiresAt])
 }
 
 model Application {
@@ -127,6 +129,7 @@ model Application {
   description  String?
   environment  String        @default("production")
   ownerTeam    String
+  repoUrl      String?
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   integrations Integration[]
@@ -178,24 +181,26 @@ model Incident {
   remediations        RemediationRequest[]
 
   @@index([tenantId, applicationId, status])
+  @@index([tenantId, detectedAt])
 }
 
 model RemediationRequest {
-  id             String            @id @default(uuid())
-  tenantId       String
-  incidentId     String
-  incident       Incident          @relation(fields: [incidentId], references: [id], onDelete: Cascade)
-  actionName     String
-  targetService  String
-  parameters     Json
-  riskLevel      String
-  prerequisites  String[]
-  rollbackNotes  String
-  status         RemediationStatus @default(PENDING_POLICY)
-  idempotencyKey String            @unique
-  approvedById   String?
-  approvedBy     User?             @relation("ApprovedBy", fields: [approvedById], references: [id])
-  rejectedById   String?
+  id                String            @id @default(uuid())
+  tenantId          String
+  incidentId        String
+  incident          Incident          @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  actionName        String
+  targetService     String
+  parameters        Json
+  riskLevel         String
+  prerequisites     String[]
+  rollbackNotes     String
+  status            RemediationStatus @default(PENDING_POLICY)
+  idempotencyKey    String            @unique
+  approvedById      String?
+  approvedBy        User?             @relation("ApprovedBy", fields: [approvedById], references: [id])
+  approvalExpiresAt DateTime?
+  rejectedById      String?
   rejectedBy     User?             @relation("RejectedBy", fields: [rejectedById], references: [id])
   decisionReason String?
   executionResult Json?

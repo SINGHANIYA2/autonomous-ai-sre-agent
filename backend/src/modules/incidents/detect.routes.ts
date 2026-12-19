@@ -55,6 +55,7 @@ detectRouter.post(
           if (creds.apiKey) headers['X-API-Key'] = creds.apiKey;
         }
         return {
+          name: item.name,
           type: item.type,
           endpoint_url: item.endpointUrl,
           headers,
@@ -66,12 +67,14 @@ detectRouter.post(
         headers: {
           'Content-Type': 'application/json',
           'X-Internal-Token': env.AI_ENGINE_INTERNAL_TOKEN,
+          'X-Request-Id': req.requestId ?? '',
         },
         body: JSON.stringify({
           tenant_id: req.auth!.tenantId,
           application_id: app.id,
           integrations: integrationSources,
         }),
+        signal: AbortSignal.timeout(15000),
       });
 
       if (!aiResp.ok) {

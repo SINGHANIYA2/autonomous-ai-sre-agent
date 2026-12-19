@@ -7,7 +7,7 @@ import { requireRoles, ALL_ROLES } from '../../middleware/rbac';
 import { prisma } from '../../shared/prisma';
 import { env } from '../../config/env';
 import { decryptSecret } from '../../shared/crypto';
-import { AppError, NotFoundError, ValidationError } from '../../shared/errors';
+import { AppError, ConflictError, NotFoundError, ValidationError } from '../../shared/errors';
 import { evaluateRemediationPolicy } from './policy';
 import { appendAuditLog } from '../audit/audit.service';
 
@@ -109,11 +109,13 @@ remediationRouter.post(
         throw new ValidationError(`Cannot approve remediation in status "${rem.status}"`);
       }
 
+      const approvalWindowMs = 30 * 60 * 1000;
       const updated = await prisma.remediationRequest.update({
         where: { id: rem.id },
         data: {
           status: 'APPROVED',
           approvedById: req.auth!.userId,
+          approvalExpiresAt: new Date(Date.now() + approvalWindowMs),
           decisionReason: body.reason ?? 'Approved by authorized Approver',
         },
       });
@@ -197,10 +199,22 @@ remediationRouter.post(
         throw new ValidationError(`Remediation must be APPROVED before execution (current: "${rem.status}")`);
       }
 
-      await prisma.remediationRequest.update({
-        where: { id: rem.id },
+      if (rem.approvalExpiresAt && rem.approvalExpiresAt < new Date()) {
+        await prisma.remediationRequest.update({
+          where: { id: rem.id },
+          data: { status: 'REJECTED', decisionReason: 'Approval expired before execution' },
+        });
+        throw new ValidationError('Approval has expired (30-minute window). Please re-evaluate and re-approve.');
+      }
+
+      // Atomic transition prevents duplicate concurrent execution
+      const lockResult = await prisma.remediationRequest.updateMany({
+        where: { id: rem.id, tenantId: req.auth!.tenantId, status: 'APPROVED' },
         data: { status: 'EXECUTING' },
       });
+      if (lockResult.count === 0) {
+        throw new ConflictError('Remediation is already executing or no longer in APPROVED state');
+      }
       await prisma.incident.update({
         where: { id: rem.incidentId },
         data: { status: 'EXECUTING' },
@@ -230,8 +244,10 @@ remediationRouter.post(
           'Content-Type': 'application/json',
           'X-Executor-Token': env.REMEDIATION_EXECUTOR_TOKEN,
           'X-Executor-Signature': signature,
+          'X-Request-Id': req.requestId ?? '',
         },
         body: payloadString,
+        signal: AbortSignal.timeout(10000),
       });
 
       if (!execResp.ok) {
@@ -286,6 +302,7 @@ remediationRouter.post(
         headers: {
           'Content-Type': 'application/json',
           'X-Internal-Token': env.AI_ENGINE_INTERNAL_TOKEN,
+          'X-Request-Id': req.requestId ?? '',
         },
         body: JSON.stringify({
           tenant_id: rem.tenantId,
@@ -294,6 +311,7 @@ remediationRouter.post(
           target_service: scopedTarget,
           integrations: integrationSources,
         }),
+        signal: AbortSignal.timeout(15000),
       });
 
       const verification = verifyResp.ok

@@ -6,6 +6,7 @@ import { env } from './config/env';
 import { prisma } from './shared/prisma';
 import { getRedisConnection } from './shared/queue';
 import { errorHandler } from './middleware/errorHandler';
+import { correlationIdMiddleware } from './middleware/correlationId';
 import { authRouter } from './modules/auth/auth.routes';
 import { usersRouter } from './modules/users/users.routes';
 import { applicationsRouter } from './modules/applications/applications.routes';
@@ -21,6 +22,7 @@ export function createApp() {
   const app = express();
 
   app.use(helmet());
+  app.use(correlationIdMiddleware);
   app.use(cors({ origin: env.FRONTEND_ORIGIN, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
   app.use(morgan('dev'));

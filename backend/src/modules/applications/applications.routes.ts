@@ -4,6 +4,7 @@ import { authenticate } from '../../middleware/auth';
 import { requireRoles, ALL_ROLES } from '../../middleware/rbac';
 import { prisma } from '../../shared/prisma';
 import { env } from '../../config/env';
+import { decryptSecret } from '../../shared/crypto';
 import { AppError, ConflictError, NotFoundError } from '../../shared/errors';
 import { appendAuditLog } from '../audit/audit.service';
 
@@ -16,6 +17,20 @@ const createAppSchema = z.object({
   description: z.string().max(500).optional(),
   environment: z.string().min(2).max(40).default('production'),
   ownerTeam: z.string().min(2).max(100),
+  repoUrl: z
+    .string()
+    .url()
+    .regex(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/)?$/, 'Must be a valid https://github.com/owner/repo URL')
+    .optional()
+    .or(z.literal('')),
+});
+
+const updateRepoSchema = z.object({
+  repoUrl: z
+    .string()
+    .url()
+    .regex(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/)?$/, 'Must be a valid https://github.com/owner/repo URL')
+    .or(z.literal('')),
 });
 
 applicationsRouter.get('/', requireRoles(...ALL_ROLES), async (req, res, next) => {
@@ -60,6 +75,7 @@ applicationsRouter.post('/', requireRoles('ADMIN', 'SRE_ENGINEER'), async (req, 
         description: body.description,
         environment: body.environment,
         ownerTeam: body.ownerTeam,
+        repoUrl: body.repoUrl ? body.repoUrl.replace(/\/+$/, '') : null,
       },
     });
 
@@ -103,6 +119,36 @@ applicationsRouter.get('/:id', requireRoles(...ALL_ROLES), async (req, res, next
       throw new NotFoundError('Application not found');
     }
     res.json({ application });
+  } catch (err) {
+    next(err);
+  }
+});
+
+applicationsRouter.patch('/:id/repo', requireRoles('ADMIN', 'SRE_ENGINEER'), async (req, res, next) => {
+  try {
+    const body = updateRepoSchema.parse(req.body);
+    const application = await prisma.application.findFirst({
+      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+    });
+    if (!application) throw new NotFoundError('Application not found');
+
+    const normalized = body.repoUrl ? body.repoUrl.replace(/\/+$/, '') : null;
+    const updated = await prisma.application.update({
+      where: { id: application.id },
+      data: { repoUrl: normalized },
+    });
+
+    await appendAuditLog({
+      tenantId: req.auth!.tenantId,
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      action: 'APPLICATION_REPO_UPDATED',
+      resourceType: 'Application',
+      resourceId: application.id,
+      payloadJson: { repoUrl: normalized },
+    });
+
+    res.json({ application: updated });
   } catch (err) {
     next(err);
   }
@@ -190,11 +236,13 @@ applicationsRouter.post('/:id/graph/seed', requireRoles('ADMIN', 'SRE_ENGINEER')
       headers: {
         'Content-Type': 'application/json',
         'X-Internal-Token': env.AI_ENGINE_INTERNAL_TOKEN,
+        'X-Request-Id': req.requestId ?? '',
       },
       body: JSON.stringify({
         tenant_id: req.auth!.tenantId,
         application_id: application.id,
         app_name: application.name,
+        repo_url: application.repoUrl,
         integrations: application.integrations.map((i) => ({
           name: i.name,
           type: i.type,
@@ -202,6 +250,7 @@ applicationsRouter.post('/:id/graph/seed', requireRoles('ADMIN', 'SRE_ENGINEER')
         })),
         incidents: mappedIncidents,
       }),
+      signal: AbortSignal.timeout(20000),
     });
     if (!syncResp.ok) {
       throw new AppError(`AI Engine graph sync failed with HTTP ${syncResp.status}`, 502, 'AI_ENGINE_ERROR');
@@ -289,6 +338,65 @@ applicationsRouter.post('/:id/graph/edge', requireRoles('ADMIN', 'SRE_ENGINEER')
       throw new AppError(`AI Engine graph edge failed with HTTP ${aiResp.status}`, 502, 'AI_ENGINE_ERROR');
     }
     res.status(201).json(await aiResp.json());
+  } catch (err) {
+    next(err);
+  }
+});
+
+applicationsRouter.get('/:id/telemetry', requireRoles(...ALL_ROLES), async (req, res, next) => {
+  try {
+    const application = await prisma.application.findFirst({
+      where: { id: req.params.id, tenantId: req.auth!.tenantId },
+      include: { integrations: true },
+    });
+    if (!application) throw new NotFoundError('Application not found');
+
+    const logQuery =
+      typeof req.query.logQuery === 'string' && req.query.logQuery.trim()
+        ? req.query.logQuery.trim()
+        : '{job=~".+"}';
+    const rawLookback = Number(req.query.lookbackSeconds);
+    const lookbackSeconds =
+      Number.isFinite(rawLookback) && rawLookback >= 300 && rawLookback <= 7200
+        ? Math.round(rawLookback)
+        : 900;
+
+    const integrationSources = application.integrations.map((item) => {
+      const headers: Record<string, string> = {};
+      if (item.encryptedCredentials && item.keyVersion) {
+        const raw = decryptSecret(item.encryptedCredentials, item.keyVersion, env.encryptionKeys);
+        const creds = JSON.parse(raw) as { bearerToken?: string; apiKey?: string };
+        if (creds.bearerToken) headers.Authorization = `Bearer ${creds.bearerToken}`;
+        if (creds.apiKey) headers['X-API-Key'] = creds.apiKey;
+      }
+      return {
+        name: item.name,
+        type: item.type,
+        endpoint_url: item.endpointUrl,
+        headers,
+      };
+    });
+
+    const aiResp = await fetch(`${env.AI_ENGINE_URL}/api/v1/telemetry/snapshot`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Token': env.AI_ENGINE_INTERNAL_TOKEN,
+        'X-Request-Id': req.requestId ?? '',
+      },
+      body: JSON.stringify({
+        integrations: integrationSources,
+        log_query: logQuery,
+        lookback_seconds: lookbackSeconds,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!aiResp.ok) {
+      throw new AppError(`AI Engine telemetry snapshot failed with HTTP ${aiResp.status}`, 502, 'AI_ENGINE_ERROR');
+    }
+
+    res.json(await aiResp.json());
   } catch (err) {
     next(err);
   }

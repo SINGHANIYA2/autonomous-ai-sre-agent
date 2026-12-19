@@ -77,6 +77,7 @@ investigateRouter.post(
           if (creds.apiKey) headers['X-API-Key'] = creds.apiKey;
         }
         return {
+          name: item.name,
           type: item.type,
           endpoint_url: item.endpointUrl,
           headers,
@@ -88,16 +89,20 @@ investigateRouter.post(
         headers: {
           'Content-Type': 'application/json',
           'X-Internal-Token': env.AI_ENGINE_INTERNAL_TOKEN,
+          'X-Request-Id': req.requestId ?? '',
         },
         body: JSON.stringify({
           tenant_id: req.auth!.tenantId,
           application_id: incident.applicationId,
+          app_name: incident.application.name,
+          repo_url: incident.application.repoUrl,
           incident_id: incident.id,
           title: incident.title,
           description: incident.description,
           affected_services: incident.affectedServices,
           integrations: integrationSources,
         }),
+        signal: AbortSignal.timeout(45000),
       });
 
       if (!aiResp.ok) {
